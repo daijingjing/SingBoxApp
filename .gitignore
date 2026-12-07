@@ -1,0 +1,38 @@
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+Icon?
+
+# Swift Package Manager / 本地构建产物
+.build/
+.swiftpm/
+build/
+DerivedData/
+Packages/
+*.xcodeproj/xcuserdata/
+*.xcworkspace/xcuserdata/
+*.xcuserstate
+
+# 编译中间文件
+*.o
+*.d
+*.dSYM/
+*.swiftmodule
+*.swiftdoc
+*.swiftsourceinfo
+*.abi.json
+module.modulemap
+
+# 编辑器 / IDE
+.vscode/
+.idea/
+*.sublime-*
+xcuserdata/
+
+# 运行日志与临时文件
+*.log
+*.tmp
+*.bak
+config.json.bak
