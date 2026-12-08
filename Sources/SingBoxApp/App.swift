@@ -81,6 +81,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var localClickMonitor: Any?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        setupMainMenu()
         setupStatusItem()
         observeState()
         NotificationCenter.default.addObserver(forName: .singBoxClosePopover, object: nil, queue: .main) { _ in
@@ -89,12 +90,129 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         if CommandLine.arguments.contains("--popover-test") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { self.popoverTest() }
         }
+        if CommandLine.arguments.contains("--menu-test") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { self.menuTest() }
+        }
         if CommandLine.arguments.contains("--popover-click-test") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { self.popoverClickTest() }
         }
         if CommandLine.arguments.contains("--popover-dismiss-test") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { self.popoverDismissTest() }
         }
+    }
+
+    /// 开发自检：主菜单里的标准快捷键（⌘V / ⌘A / ⌘C / ⌘Z / ⌘W）是否真的生效
+    private func menuTest() {
+        setvbuf(stdout, nil, _IONBF, 0)
+        let menus = NSApp.mainMenu?.items.compactMap { $0.submenu?.title } ?? []
+        print("MENUTEST 主菜单:", menus)
+
+        // 用一个真实的 NSTextView（配置页的 TextField / TextEditor 底层就是它）来验证
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 360, height: 100))
+        let textView = NSTextView(frame: scroll.bounds)
+        textView.isRichText = false
+        textView.allowsUndo = true
+        scroll.documentView = textView
+        let window = NSWindow(contentRect: NSRect(x: 240, y: 240, width: 360, height: 100),
+                              styleMask: [.titled, .closable, .resizable],
+                              backing: .buffered, defer: true)
+        window.title = "menu-test"
+        window.isReleasedWhenClosed = false    // 关窗后还要读 isVisible，不能被释放
+        window.contentView = scroll
+
+        // 备份用户剪贴板，测试完还原
+        let pasteboard = NSPasteboard.general
+        let backup = pasteboard.string(forType: .string)
+        pasteboard.clearContents()
+        pasteboard.setString("HELLO", forType: .string)
+
+        enum Key: CGKeyCode {
+            case v = 9, c = 8, a = 0, z = 6, w = 13
+        }
+
+        func focus() {
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+            window.makeFirstResponder(textView)
+        }
+
+        func post(_ key: Key) {
+            guard let down = CGEvent(keyboardEventSource: nil, virtualKey: key.rawValue, keyDown: true),
+                  let up = CGEvent(keyboardEventSource: nil, virtualKey: key.rawValue, keyDown: false) else { return }
+            down.flags = .maskCommand
+            up.flags = .maskCommand
+            down.post(tap: .cghidEventTap)
+            up.post(tap: .cghidEventTap)
+        }
+
+        var failures = 0
+        func check(_ ok: Bool, _ label: String) {
+            print(ok ? "PASS \(label)" : "FAIL \(label)")
+            if !ok { failures += 1 }
+        }
+
+        // 第二阶段：真正的 SwiftUI TextEditor（配置页 JSON / 列表编辑器就是它）
+        final class Box: ObservableObject { @Published var text = "" }
+        let box = Box()
+        let host = NSHostingView(rootView: TextEditor(text: Binding(get: { box.text },
+                                                                    set: { box.text = $0 }))
+            .font(.system(size: 13))
+            .padding(6)
+            .frame(width: 460, height: 160))
+        let swiftUIWindow = NSWindow(contentRect: NSRect(x: 300, y: 300, width: 460, height: 160),
+                                     styleMask: [.titled, .closable, .resizable],
+                                     backing: .buffered, defer: true)
+        swiftUIWindow.title = "menu-test-swiftui"
+        swiftUIWindow.isReleasedWhenClosed = false
+        swiftUIWindow.contentView = host
+
+        func clickInSwiftUIEditor() {
+            NSApp.activate(ignoringOtherApps: true)
+            swiftUIWindow.makeKeyAndOrderFront(nil)
+            let center = NSPoint(x: swiftUIWindow.frame.midX, y: swiftUIWindow.frame.midY)
+            let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
+            let point = CGPoint(x: center.x, y: primaryHeight - center.y)
+            CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: point, mouseButton: .left)?
+                .post(tap: .cghidEventTap)
+            CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: point, mouseButton: .left)?
+                .post(tap: .cghidEventTap)
+        }
+
+        var steps: [() -> Void] = [
+            { focus(); post(.v) },
+            { check(textView.string == "HELLO", "⌘V 粘贴（内容=\(textView.string.debugDescription)）") },
+            { focus(); post(.a) },
+            { check(textView.selectedRange().length == textView.string.count
+                    && !textView.string.isEmpty, "⌘A 全选（\(NSStringFromRange(textView.selectedRange()))）") },
+            { focus(); pasteboard.clearContents(); post(.c) },
+            { check(pasteboard.string(forType: .string) == "HELLO", "⌘C 拷贝") },
+            { focus(); textView.insertText("X", replacementRange: textView.selectedRange()) },
+            { focus(); post(.z) },
+            { check(textView.string == "HELLO", "⌘Z 撤销（内容=\(textView.string.debugDescription)）") },
+            { NSApp.activate(ignoringOtherApps: true); post(.w) },
+            { check(!window.isVisible, "⌘W 关闭窗口") },
+            // SwiftUI TextEditor：先点进去取焦点，再 ⌘V
+            { clickInSwiftUIEditor() },
+            { },   // 留一拍给 SwiftUI 把焦点交给内部的 PlatformTextView
+            { NSApp.activate(ignoringOtherApps: true); swiftUIWindow.makeKeyAndOrderFront(nil); post(.v) },
+            { check(box.text == "HELLO", "SwiftUI TextEditor ⌘V（内容=\(box.text.debugDescription)）") },
+            { NSApp.activate(ignoringOtherApps: true); post(.a); post(.c) },
+            { check(pasteboard.string(forType: .string) == "HELLO", "SwiftUI TextEditor ⌘A/⌘C") },
+        ]
+
+        func run() {
+            guard !steps.isEmpty else {
+                print(failures == 0 ? "MENUTEST 全部通过" : "MENUTEST 失败项=\(failures)")
+                pasteboard.clearContents()
+                if let backup { pasteboard.setString(backup, forType: .string) }
+                exit(failures == 0 ? 0 : 1)
+            }
+            let step = steps.removeFirst()
+            step()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { run() }
+        }
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { run() }
     }
 
     /// 开发自检：打印状态栏图标与 popover 的实际位置，确认锚点正确
@@ -226,6 +344,66 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         if state.settings.stopOnQuit, state.helperReady, state.running || state.externalProcess {
             _ = try? ControlClient.send(.stop(), timeout: 8)
         }
+    }
+
+    // MARK: 主菜单
+    //
+    // 菜单栏 App（.accessory）也可以有主菜单。⌘C / ⌘V / ⌘X / ⌘A / ⌘Z / ⌘W / ⌘Q
+    // 这些快捷键并不是文本控件自己处理的，而是通过主菜单项的 keyEquivalent 分发
+    // 到 first responder 的 copy: / paste: / cut: / selectAll: … 动作。
+    // 之前没有主菜单，所以配置界面里的输入框、JSON 编辑器都无法复制粘贴。
+
+    private func setupMainMenu() {
+        let mainMenu = NSMenu()
+
+        // 应用菜单
+        let appMenuItem = NSMenuItem()
+        let appMenu = NSMenu(title: "SingBox")
+        appMenu.addItem(withTitle: "关于 Sing-Box",
+                        action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)),
+                        keyEquivalent: "")
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "隐藏 Sing-Box",
+                        action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        let hideOthers = appMenu.addItem(withTitle: "隐藏其它",
+                                         action: #selector(NSApplication.hideOtherApplications(_:)),
+                                         keyEquivalent: "h")
+        hideOthers.keyEquivalentModifierMask = [.command, .option]
+        appMenu.addItem(withTitle: "显示全部",
+                        action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "退出 Sing-Box",
+                        action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenuItem.submenu = appMenu
+        mainMenu.addItem(appMenuItem)
+
+        // 编辑菜单：target 留空，沿响应链找到当前第一响应者（NSTextView / NSTextField）
+        let editMenuItem = NSMenuItem()
+        let editMenu = NSMenu(title: "编辑")
+        editMenu.addItem(withTitle: "撤销", action: Selector(("undo:")), keyEquivalent: "z")
+        let redo = editMenu.addItem(withTitle: "重做", action: Selector(("redo:")), keyEquivalent: "z")
+        redo.keyEquivalentModifierMask = [.command, .shift]
+        editMenu.addItem(.separator())
+        editMenu.addItem(withTitle: "剪切", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "拷贝", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "删除", action: #selector(NSText.delete(_:)), keyEquivalent: "")
+        editMenu.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenuItem.submenu = editMenu
+        mainMenu.addItem(editMenuItem)
+
+        // 窗口菜单（有它才会自动列出已打开的窗口）
+        let windowMenuItem = NSMenuItem()
+        let windowMenu = NSMenu(title: "窗口")
+        windowMenu.addItem(withTitle: "最小化",
+                           action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        windowMenu.addItem(withTitle: "关闭",
+                           action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        windowMenuItem.submenu = windowMenu
+        mainMenu.addItem(windowMenuItem)
+
+        NSApp.mainMenu = mainMenu
+        NSApp.windowsMenu = windowMenu
     }
 
     // MARK: 状态栏

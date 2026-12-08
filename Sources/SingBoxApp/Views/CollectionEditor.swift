@@ -220,6 +220,9 @@ enum ItemDefaults {
         case "socks":
             item["server_port"] = .number(1080)
             item["version"] = .string("5")
+        case "ssh":
+            item["server_port"] = .number(22)
+            item["user"] = .string("root")
         case "http":
             item["server_port"] = .number(8080)
         case "selector", "urltest":

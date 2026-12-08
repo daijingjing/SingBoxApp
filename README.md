@@ -3,15 +3,19 @@
 一个用 Swift + SwiftUI 写的 macOS 菜单栏 App，用来管理 `~/sing-box` 里的 sing-box：
 
 - 菜单栏常驻图标：一眼看出是否在运行（绿色实心盾牌 = 运行中，灰色带斜线 = 已停止，橙色 = 外部启动的进程）
+- 完整的主菜单：编辑菜单提供 ⌘C / ⌘V / ⌘X / ⌘A / ⌘Z（⇧⌘Z）/ 删除，窗口菜单提供 ⌘W / ⌘M，App 菜单提供 ⌘Q、⌘H；配置界面里的输入框、JSON 编辑器、列表编辑器都可以正常复制粘贴与撤销
 - 点击图标弹出 `NSPopover` 面板：吸附在图标正下方（带箭头，不会飘到屏幕中间）；**点面板外部（其它 App、桌面、自己的其它窗口）、再点一次图标、或按 Esc 都会自动收起**；右键图标有快捷菜单
 - 菜单栏可选显示实时上下行速度
 - 以 **root** 身份启动 / 停止 / 重启 sing-box（安装一次特权助手后无需重复输入密码；未安装时用系统授权窗口，等价于 `sudo`）
 - 完整的配置编辑器（保留未知字段，不会因为编辑丢掉新版本选项）：
-  - **出站**：vless / vmess / trojan / shadowsocks / hysteria2 / tuic / anytls / socks / http / wireguard / direct / block / selector / urltest
+  - **出站**：vless / vmess / trojan / shadowsocks / hysteria2 / tuic / anytls / **ssh** / socks / http / wireguard / direct / block / selector / urltest
     - vless 支持 flow、TLS、uTLS 指纹、Reality（public_key / short_id）、transport、multiplex
+    - ssh（SSH 隧道）支持 密码 / 私钥（内容或路径 + 口令）认证、host_key 固定、host_key_algorithms、
+      client_version、cipher / mac / kex_algorithm（sing-box ≥ 1.14）、detour / domain_resolver 等拨号字段
   - **入站**：tun / socks / mixed / http / redirect / tproxy
   - **端点 endpoints**：wireguard（含 peers 列表编辑）、tailscale
   - **route.rules**：匹配条件 + 动作/出站，常用模板一键添加，支持高级 JSON
+    - 出站选中 wireguard / tailscale 端点时，自动出现 `preferred_by`（填端点 tag，sing-box ≥ 1.13，改名会同步）
   - **route.rule_set**：local / remote / inline，内联规则编辑
   - **DNS**：服务器、规则、全局策略
   - **通用**：日志、route.final、Clash API、cache_file 等
@@ -31,6 +35,8 @@
   - **JSON**：整份配置直接编辑（带语法校验）
 - 运行统计：实时上下行速度、累计流量、活动连接数、内存占用、速度曲线、连接明细（通过 sing-box 的 Clash API）
 - 规则集更新：一键下载/更新 geosite、geoip 的 `.srs`，以及 gfwlist（自动 base64 解码并转换为 source rule-set）；可走本地 socks 代理下载
+- 配置页顶部是加大号的 Tab（通用 / 入站 / 出站 / 端点 / 路由规则 / 规则集 / DNS / JSON），一行点到位
+- 配置编辑器顶部有「保存并重启」：保存后立刻重启（未运行时为「保存并启动」），改完配置一键生效
 - 配置保存前会做序列化自检，并保留 `config.json.bak`
 
 ## 构建
@@ -78,6 +84,36 @@ open build/SingBox.app
 - 修改后点 **保存**，再用 **保存并校验** 跑一次 `sing-box check`。
 - `config.json.bak` 是上一次保存前的备份。
 - 出站/入站/端点切换类型时会重建该条目（保留 tag），避免残留字段导致校验失败。
+
+### SSH 隧道出站
+
+“出站 → + → ssh” 会生成一条 SSH 隧道出站，表单分成三块：
+
+- **服务器 / 认证**：`server`、`server_port`（默认 22）、`user`（默认 root）、`password`，
+  以及私钥三种写法：`private_key`（直接粘贴 PEM 内容，会保留换行）、
+  `private_key_path`（如 `$HOME/.ssh/id_ed25519`）、`private_key_passphrase`。
+  密码和私钥可以都填，sing-box 会依次尝试。
+- **SSH 选项**：`host_key`（留空 = 接受任意主机密钥，填了则必须匹配）、`host_key_algorithms`、
+  `client_version`、`cipher` / `mac` / `kex_algorithm`（这三项需要 sing-box ≥ 1.14）。
+- **拨号 dial**：`detour`（先走哪个出站再连 SSH，比如 `direct` 或某个节点）、
+  `domain_resolver`、`connect_timeout`、`tcp_fast_open`。
+
+示例（`route.rules` 里把想走 SSH 的流量指向它即可，也可以放进 selector / urltest 的候选）：
+
+```json
+{
+  "type": "ssh",
+  "tag": "ssh-jump",
+  "server": "jump.example.com",
+  "server_port": 22,
+  "user": "tunnel",
+  "private_key_path": "$HOME/.ssh/id_ed25519",
+  "detour": "direct"
+}
+```
+
+注意：SSH 出站只承载 TCP，UDP 流量（QUIC、DNS over UDP 等）不会经由它转发；
+`detour` 是出站引用，改 `direct` / 节点的 tag 名字会自动同步。
 
 ### 更新 geosite / geoip
 

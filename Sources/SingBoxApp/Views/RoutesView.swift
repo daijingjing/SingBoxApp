@@ -82,6 +82,7 @@ struct RoutesTab: View {
         if !rule["ip_cidr"].stringList.isEmpty { parts.append(rule["ip_cidr"].stringList.prefix(2).joined(separator: ",")) }
         if rule["ip_is_private"].bool == true { parts.append("私有 IP") }
         if !rule["inbound"].stringList.isEmpty { parts.append("in: " + rule["inbound"].displayText) }
+        if !rule["preferred_by"].stringList.isEmpty { parts.append("preferred_by: " + rule["preferred_by"].stringList.joined(separator: ",")) }
         if parts.isEmpty { parts.append("（无条件）") }
         return parts.joined(separator: " · ")
     }
@@ -93,6 +94,12 @@ struct RouteRuleDetailView: View {
     @VState private var showAdvanced = false
 
     private var base: String { "route.rules.\(index)" }
+
+    /// 规则里的 outbound 指向 endpoints[]（wireguard / tailscale）时，才提供 preferred_by
+    private var outboundIsEndpoint: Bool {
+        guard let tag = doc.root[base + ".outbound"].string, !tag.isEmpty else { return false }
+        return (doc.root["endpoints"].array ?? []).contains { $0["tag"].string == tag }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -115,7 +122,8 @@ struct RouteRuleDetailView: View {
             .controlSize(.large)
 
             ForEach(Schema.routeRuleSections(action: doc.root[base + ".action"].string ?? "",
-                                             rule: doc.root[base])) { section in
+                                             rule: doc.root[base],
+                                             outboundIsEndpoint: outboundIsEndpoint)) { section in
                 FieldSectionView(doc: doc, base: base, section: section)
             }
 

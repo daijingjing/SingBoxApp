@@ -7,6 +7,8 @@ import Foundation
 /// 集中描述清楚，供界面下拉选择、以及改名时同步所有引用使用。
 public enum TagRef: String, CaseIterable, Identifiable, Sendable {
     case outbound
+    /// 端点（endpoints[]，wireguard / tailscale）：只用于“只能选端点”的引用处
+    case endpoint
     case inbound
     case ruleSet
     case dnsServer
@@ -16,6 +18,7 @@ public enum TagRef: String, CaseIterable, Identifiable, Sendable {
     public var title: String {
         switch self {
         case .outbound: return "出站 tag"
+        case .endpoint: return "端点 tag"
         case .inbound: return "入站 tag"
         case .ruleSet: return "规则集 tag"
         case .dnsServer: return "DNS 服务器 tag"
@@ -26,6 +29,7 @@ public enum TagRef: String, CaseIterable, Identifiable, Sendable {
     public var definitionPaths: [String] {
         switch self {
         case .outbound: return ["outbounds", "endpoints"]
+        case .endpoint: return ["endpoints"]
         case .inbound: return ["inbounds"]
         case .ruleSet: return ["route.rule_set"]
         case .dnsServer: return ["dns.servers"]
@@ -38,7 +42,7 @@ public extension JSONValue {
     static func tagReferenceKind(key: String, in path: [String]) -> TagRef? {
         let parent = path.last
         switch key {
-        case "outbound", "detour", "download_detour":
+        case "outbound", "detour", "download_detour", "preferred_by":
             return .outbound
         case "outbounds":
             // 根节点的 outbounds 是定义列表；selector / urltest 里的才是引用

@@ -204,13 +204,20 @@ struct FieldRowView: View {
     var spec: FieldSpec
 
     var body: some View {
-        HStack(alignment: spec.kind == .list || spec.kind == .textarea || spec.kind == .tagList || spec.kind == .choiceList ? .top : .center,
-               spacing: Layout.rowSpacing) {
+        HStack(alignment: isTall ? .top : .center, spacing: Layout.rowSpacing) {
             label
             control
             Spacer(minLength: 0)
         }
         .frame(minHeight: 28)
+    }
+
+    /// label 是否需要跟多行控件顶端对齐
+    private var isTall: Bool {
+        switch spec.kind {
+        case .list, .textarea, .longText, .tagList, .choiceList: return true
+        default: return false
+        }
     }
 
     @ViewBuilder
@@ -246,6 +253,10 @@ struct FieldRowView: View {
                 .formControl()
                 .font(.system(size: 12.5, design: .monospaced))
                 .lineLimit(2...6)
+                .frame(maxWidth: 440)
+        case .longText:
+            // 私钥这类长文本：存成单个字符串（保留换行），固定高度、可滚动
+            LongTextEditor(doc: doc, path: path, placeholder: spec.placeholder)
                 .frame(maxWidth: 440)
         case .picker:
             Picker("", selection: pickerBinding) {
@@ -288,12 +299,12 @@ struct FieldRowView: View {
                 .foregroundStyle(.primary.opacity(0.72))
                 .multilineTextAlignment(.trailing)
                 .fixedSize(horizontal: false, vertical: true)
-            if let help = spec.help, spec.kind != .list, spec.kind != .textarea {
+            if let help = spec.help, spec.kind != .list, spec.kind != .textarea, spec.kind != .longText {
                 Text(help).font(.system(size: 10.5)).foregroundStyle(.tertiary)
             }
         }
         .frame(width: Layout.labelWidth, alignment: .trailing)
-        .padding(.top, spec.kind == .list || spec.kind == .textarea || spec.kind == .tagList || spec.kind == .choiceList ? 6 : 0)
+        .padding(.top, isTall ? 6 : 0)
     }
 }
 
@@ -562,6 +573,53 @@ struct StringListEditor: View {
 
     private func commit(_ value: String) {
         doc.setList(path, parsed(value))
+    }
+}
+
+/// 多行长文本（私钥等）：存成单个字符串，换行原样保留
+struct LongTextEditor: View {
+    @ObservedObject var doc: ConfigDocument
+    var path: String
+    var placeholder: String = ""
+    var height: CGFloat = 92
+
+    @VState private var text: String = ""
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            TextEditor(text: $text)
+                .font(.system(size: 11.5, design: .monospaced))
+                .scrollContentBackground(.hidden)
+                .padding(4)
+            if text.isEmpty, !placeholder.isEmpty {
+                Text(placeholder)
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundStyle(.tertiary)
+                    .padding(.leading, 9)
+                    .padding(.top, 7)
+                    .allowsHitTesting(false)
+            }
+        }
+        .frame(height: height)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .textBackgroundColor)))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.16)))
+        .onAppear { reload() }
+        .onChange(of: path) { _, _ in reload() }
+        .onChange(of: text) { _, newValue in commit(newValue) }
+        .onChange(of: doc.root) { _, _ in
+            // 外部改了（例如高级 JSON 编辑）才同步，避免回写时把光标挪走
+            if (doc.root[path].string ?? "") != text { reload() }
+        }
+    }
+
+    private func reload() {
+        text = doc.root[path].string ?? ""
+    }
+
+    private func commit(_ value: String) {
+        guard value != (doc.root[path].string ?? "") else { return }
+        doc.root[path] = value.isEmpty ? .null : .string(value)
+        doc.markDirty()
     }
 }
 

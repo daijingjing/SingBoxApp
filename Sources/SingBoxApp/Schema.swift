@@ -11,6 +11,8 @@ struct FieldSpec: Identifiable {
         case picker
         case list
         case textarea
+        /// 多行长文本（私钥这类带换行的单值，存成一个字符串而不是列表）
+        case longText
         /// tag 定义处：文本输入（改名会同步所有引用）
         case tag
         /// tag 引用处：从已有 tag 里单选
@@ -50,7 +52,7 @@ enum Schema {
     static let vlessFlowOptions = ["xtls-rprx-vision"]
     static let fingerprintOptions = ["chrome", "firefox", "safari", "ios", "android", "edge", "360", "qq", "random", "randomized"]
     static let outboundTypes = ["vless", "vmess", "trojan", "shadowsocks", "hysteria2", "tuic",
-                                "anytls", "socks", "http", "wireguard", "direct", "block", "selector", "urltest"]
+                                "anytls", "ssh", "socks", "http", "wireguard", "direct", "block", "selector", "urltest"]
     static let inboundTypes = ["tun", "socks", "mixed", "http", "redirect", "tproxy"]
     /// route.rules[].protocol 的常见取值
     static let protocolOptions = ["http", "tls", "quic", "stun", "dns", "bittorrent", "dtls", "ssh"]
@@ -107,10 +109,57 @@ enum Schema {
         ])
     }
 
+    // MARK: ssh
+
+    /// SSH 出站：密码 / 私钥（内容或路径）认证，host_key 固定，1.14 起可选 cipher / mac / kex_algorithm
+    static var sshAuthFields: [FieldSpec] {
+        [
+            FieldSpec(key: "server", label: "服务器", kind: .text, placeholder: "IP 或域名"),
+            FieldSpec(key: "server_port", label: "端口", kind: .number, placeholder: "22"),
+            FieldSpec(key: "user", label: "用户名", kind: .text, placeholder: "root"),
+            FieldSpec(key: "password", label: "密码", kind: .text, help: "密码认证；和私钥认证可同时填"),
+            FieldSpec(key: "private_key", label: "私钥内容", kind: .longText,
+                      placeholder: "-----BEGIN OPENSSH PRIVATE KEY-----"),
+            FieldSpec(key: "private_key_path", label: "私钥路径", kind: .text, placeholder: "$HOME/.ssh/id_rsa"),
+            FieldSpec(key: "private_key_passphrase", label: "私钥口令", kind: .text),
+        ]
+    }
+
+    static var sshOptionFields: [FieldSpec] {
+        [
+            FieldSpec(key: "host_key", label: "host_key", kind: .list,
+                      placeholder: "ecdsa-sha2-nistp256 AAAA...（留空 = 接受任意主机密钥）"),
+            FieldSpec(key: "host_key_algorithms", label: "host_key_algorithms", kind: .list, placeholder: "ssh-ed25519"),
+            FieldSpec(key: "client_version", label: "client_version", kind: .text, placeholder: "SSH-2.0-OpenSSH_7.4p1"),
+            FieldSpec(key: "cipher", label: "cipher（≥1.14）", kind: .list, placeholder: "aes128-ctr"),
+            FieldSpec(key: "mac", label: "mac（≥1.14）", kind: .list, placeholder: "hmac-sha2-256"),
+            FieldSpec(key: "kex_algorithm", label: "kex_algorithm（≥1.14）", kind: .list, placeholder: "curve25519-sha256"),
+        ]
+    }
+
+    static var sshDialFields: [FieldSpec] {
+        [
+            FieldSpec(key: "detour", label: "detour", kind: .tagPicker, help: "先走这个出站再连 SSH", ref: .outbound),
+            FieldSpec(key: "domain_resolver", label: "域名解析器", kind: .tagPicker, ref: .dnsServer),
+            FieldSpec(key: "connect_timeout", label: "连接超时", kind: .text, placeholder: "5s"),
+            FieldSpec(key: "tcp_fast_open", label: "TCP Fast Open", kind: .toggle),
+        ]
+    }
+
     // MARK: outbounds
 
     static func outboundSections(type: String) -> [FieldSection] {
-        var sections: [FieldSection] = [baseSection(ref: .outbound, showType: false, types: outboundTypes)]
+        let base = baseSection(ref: .outbound, showType: false, types: outboundTypes)
+        if type == "ssh" {
+            // SSH 只支持 TCP，没有 TLS / 传输层 / 多路复用，单独排一套表单
+            return [
+                base,
+                FieldSection(title: "服务器 / 认证", icon: "server.rack", fields: sshAuthFields),
+                FieldSection(title: "SSH 选项", icon: "terminal", fields: sshOptionFields),
+                FieldSection(title: "拨号 dial", icon: "arrow.triangle.branch", fields: sshDialFields),
+            ]
+        }
+        var sections: [FieldSection] = [base]
         var specific: [FieldSpec] = []
 
         switch type {
@@ -391,8 +440,18 @@ enum Schema {
         Set(actionFields.values.flatMap { $0 })
     }
 
+    /// 出站选的是 wireguard / tailscale 端点时才显示 preferred_by
+    /// （sing-box ≥ 1.13：要求这些端点的优选路由命中才算匹配，值是端点 tag）
+    static func preferredByFields(rule: JSONValue, outboundIsEndpoint: Bool) -> [FieldSpec] {
+        guard outboundIsEndpoint || !rule["preferred_by"].isNull else { return [] }
+        return [
+            FieldSpec(key: "preferred_by", label: "preferred_by", kind: .tagList,
+                      help: "端点优选路由，填端点 tag（≥1.13）", ref: .endpoint),
+        ]
+    }
+
     /// action 决定显示哪些动作字段；已经填了值的字段即使不适用也会保留（方便清理）
-    static func routeRuleSections(action: String, rule: JSONValue) -> [FieldSection] {
+    static func routeRuleSections(action: String, rule: JSONValue, outboundIsEndpoint: Bool = false) -> [FieldSection] {
         let act = action.isEmpty ? "route" : action
         let allowed = Set(fieldsForAction(act))
         func keep(_ spec: FieldSpec) -> Bool {
@@ -433,7 +492,7 @@ enum Schema {
                 FieldSpec(key: "clash_mode", label: "Clash 模式", kind: .picker, options: clashModeOptions),
                 FieldSpec(key: "rule_set", label: "规则集", kind: .tagList, ref: .ruleSet),
                 FieldSpec(key: "invert", label: "反向匹配", kind: .toggle),
-            ]),
+            ] + preferredByFields(rule: rule, outboundIsEndpoint: outboundIsEndpoint)),
             FieldSection(title: "动作 / 出口", icon: "arrow.turn.down.right", fields: actionSpecs),
         ]
     }

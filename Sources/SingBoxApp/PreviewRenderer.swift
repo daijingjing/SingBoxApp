@@ -62,6 +62,28 @@ enum PreviewRenderer {
                 ]),
             ]),
         ])
+        // 预览用：一个 ssh 出站，用来检查 SSH 表单布局
+        do {
+            var ssh = ItemDefaults.outbound(type: "ssh")
+            ssh["tag"] = .string("ssh-jump")
+            ssh["server"] = .string("jump.example.com")
+            ssh["user"] = .string("tunnel")
+            ssh["private_key_path"] = .string("$HOME/.ssh/id_ed25519")
+            ssh["client_version"] = .string("SSH-2.0-OpenSSH_9.6")
+            ssh["cipher"] = .array([.string("aes128-ctr")])
+            ssh["detour"] = .string("outbound-jp")
+            var outbounds = state.doc.root["outbounds"].array ?? []
+            outbounds.append(ssh)
+            state.doc.root["outbounds"] = .array(outbounds)
+        }
+        let sshPreviewIndex = (state.doc.root["outbounds"].array ?? []).count - 1
+
+        // 预览用：一条出站指向 wireguard 端点的规则，用来展示 preferred_by 字段
+        if var rules = state.doc.root["route.rules"].array {
+            let endpointTag = (state.doc.root["endpoints"].array ?? []).compactMap { $0["tag"].string }.first ?? "wg-hk"
+            rules.insert(.object(["outbound": .string(endpointTag)]), at: 0)
+            state.doc.root["route.rules"] = .array(rules)
+        }
         state.samples = (0..<60).map { index in
             let down = 2.4e6 + sin(Double(index) / 5) * 1.6e6 + Double.random(in: 0...6e5)
             let up = 2.2e5 + cos(Double(index) / 7) * 1.4e5 + Double.random(in: 0...8e4)
@@ -82,9 +104,13 @@ enum PreviewRenderer {
             ("config-editor", AnyView(ConfigEditorView().environmentObject(state)), CGSize(width: 1120, height: 780)),
             ("config-general", AnyView(GeneralTab(doc: state.doc)), CGSize(width: 1000, height: 1100)),
             ("config-outbounds", AnyView(OutboundsTab(doc: state.doc)), CGSize(width: 1000, height: 1100)),
+            ("config-outbound-ssh", AnyView(OutboundDetailView(doc: state.doc, index: sshPreviewIndex).padding(16)),
+             CGSize(width: 900, height: 1340)),
             ("config-inbounds", AnyView(InboundsTab(doc: state.doc)), CGSize(width: 1000, height: 800)),
             ("config-endpoints", AnyView(EndpointsTab(doc: state.doc)), CGSize(width: 1000, height: 800)),
             ("config-routes", AnyView(RoutesTab(doc: state.doc)), CGSize(width: 1000, height: 900)),
+            ("config-route-rule", AnyView(RouteRuleDetailView(doc: state.doc, index: 0).padding(16)),
+             CGSize(width: 900, height: 1700)),
             ("config-rulesets", AnyView(RuleSetsTab(doc: state.doc).environmentObject(state)), CGSize(width: 1000, height: 900)),
             ("config-rulesets-update", AnyView(RuleUpdatePanel(doc: state.doc).environmentObject(state)), CGSize(width: 1000, height: 1000)),
             ("config-dns", AnyView(DNSTab(doc: state.doc)), CGSize(width: 1000, height: 900)),
@@ -188,7 +214,11 @@ enum PreviewRenderer {
         let tempConfig = workDir + "/config.json"
         try? FileManager.default.createDirectory(atPath: workDir, withIntermediateDirectories: true)
         try? FileManager.default.removeItem(atPath: tempConfig)
-        try? FileManager.default.copyItem(atPath: settings.configPath, toPath: tempConfig)
+        do {
+            try FileManager.default.copyItem(atPath: settings.configPath, toPath: tempConfig)
+        } catch {
+            print("SELFTEST copy \(settings.configPath) -> \(tempConfig) failed: \(error)")
+        }
         do {
             try doc.load(from: tempConfig)
 
@@ -227,6 +257,28 @@ enum PreviewRenderer {
                 "path": .string("/tmp/singbox-selftest/geosite-youtube.srs"),
             ]))
             doc.root["route"]["rule_set"] = .array(sets)
+
+            // SSH 出站：按 Schema 的表单字段生成一份，交给下面的 sing-box check 验证
+            do {
+                var ssh = ItemDefaults.outbound(type: "ssh")
+                ssh["tag"] = .string("ssh-test")
+                ssh["server"] = .string("192.0.2.10")
+                ssh["user"] = .string("tunnel")
+                ssh["password"] = .string("secret")
+                ssh["private_key_path"] = .string("$HOME/.ssh/id_ed25519")
+                ssh["private_key_passphrase"] = .string("")
+                ssh["host_key_algorithms"] = .array([.string("ssh-ed25519")])
+                ssh["client_version"] = .string("SSH-2.0-OpenSSH_9.6")
+                ssh["cipher"] = .array([.string("aes128-ctr")])
+                ssh["mac"] = .array([.string("hmac-sha2-256")])
+                ssh["kex_algorithm"] = .array([.string("curve25519-sha256")])
+                ssh["detour"] = .string("direct")
+                ssh["domain_resolver"] = .string("dns-local")
+                doc.appendItem("outbounds", item: ssh)
+                print("SELFTEST ssh outbound fields: \(Schema.outboundKeys("ssh").sorted())")
+                let sshIndex = (doc.root["outbounds"].array ?? []).count - 1
+                print("SELFTEST ssh outbound json: \(doc.root["outbounds.\(sshIndex)"].compactJSON)")
+            }
             doc.root["experimental"]["clash_api"] = .object(["external_controller": .string("127.0.0.1:9090"), "secret": .string("")])
 
             // MARK: 联动自检（tag 改名 / 删除清理 / 切换类型 / 切换动作）
@@ -258,7 +310,26 @@ enum PreviewRenderer {
                       + "server=\(switched["server"].displayText) sni=\(switched["tls.server_name"].displayText) "
                       + "uuid=\(switched["uuid"].displayText)")
 
-                // 4) 切换规则动作：清掉只属于旧动作的字段
+                // 4a) preferred_by 填的是端点 tag，改名时要跟着变
+                let rulesBefore = original["route.rules"].array ?? []
+                if let idx = rulesBefore.firstIndex(where: { !$0["preferred_by"].isNull }),
+                   let endpointTag = rulesBefore[idx]["preferred_by"].stringList.first {
+                    let renamed = original.renamingTag(from: endpointTag, to: endpointTag + "-x", ref: .outbound)
+                    print("SELFTEST preferred_by rename: \(endpointTag) → \(endpointTag)-x, "
+                          + "value=\(renamed["route.rules.\(idx).preferred_by"].stringList), "
+                          + "endpoints=\(original.tags(for: .endpoint))")
+                }
+
+                // 4b) preferred_by：仅当出站是端点时才出现
+                let endpointRule = JSONValue.object(["outbound": .string("wg-test")])
+                let withEndpoint = Schema.routeRuleSections(action: "route", rule: endpointRule, outboundIsEndpoint: true)
+                    .flatMap { $0.fields }.map(\.key)
+                let withoutEndpoint = Schema.routeRuleSections(action: "route", rule: endpointRule, outboundIsEndpoint: false)
+                    .flatMap { $0.fields }.map(\.key)
+                print("SELFTEST preferred_by: endpoint=\(withEndpoint.contains("preferred_by")) "
+                      + "normal=\(withoutEndpoint.contains("preferred_by"))")
+
+                // 5) 切换规则动作：清掉只属于旧动作的字段
                 doc.actionBinding("route.rules.0.action").wrappedValue = "resolve"
                 print("SELFTEST change action: action=\(doc.root["route.rules.0.action"].displayText) "
                       + "outbound=\(doc.root["route.rules.0.outbound"].displayText)")

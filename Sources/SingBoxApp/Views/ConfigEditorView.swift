@@ -17,35 +17,10 @@ struct ConfigEditorView: View {
         VStack(spacing: 0) {
             header
             Divider()
-            TabView(selection: $tab) {
-                GeneralTab(doc: state.doc)
-                    .tabItem { Label("通用", systemImage: "gearshape.2") }
-                    .tag(0)
-                InboundsTab(doc: state.doc)
-                    .tabItem { Label("入站", systemImage: "arrow.down.right.circle") }
-                    .tag(1)
-                OutboundsTab(doc: state.doc)
-                    .tabItem { Label("出站", systemImage: "arrow.up.right.circle") }
-                    .tag(2)
-                EndpointsTab(doc: state.doc)
-                    .tabItem { Label("端点", systemImage: "point.3.filled.connected.trianglepath.dotted") }
-                    .tag(3)
-                RoutesTab(doc: state.doc)
-                    .tabItem { Label("路由规则", systemImage: "arrow.triangle.branch") }
-                    .tag(4)
-                RuleSetsTab(doc: state.doc)
-                    .environmentObject(state)
-                    .tabItem { Label("规则集", systemImage: "square.stack.3d.down.right") }
-                    .tag(5)
-                DNSTab(doc: state.doc)
-                    .tabItem { Label("DNS", systemImage: "globe") }
-                    .tag(6)
-                RawConfigTab()
-                    .environmentObject(state)
-                    .tabItem { Label("JSON", systemImage: "curlybraces") }
-                    .tag(7)
-            }
-            .padding(8)
+            tabBar
+            Divider()
+            tabContent
+                .padding(10)
 
             if let validation {
                 Divider()
@@ -57,6 +32,48 @@ struct ConfigEditorView: View {
             state.doc.loadIfNeeded(path: state.settings.configPath)
         }
         .appAlert(state)
+    }
+
+    /// 顶部 Tab：比系统 TabView 的分段控件更大、更好点
+    private var tabBar: some View {
+        HStack(spacing: 6) {
+            ForEach(ConfigTab.all) { item in
+                ConfigTabButton(item: item, selected: tab == item.id) { tab = item.id }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(Color.primary.opacity(0.025))
+    }
+
+    @ViewBuilder
+    private var tabContent: some View {
+        switch tab {
+        case 0: GeneralTab(doc: state.doc)
+        case 1: InboundsTab(doc: state.doc)
+        case 2: OutboundsTab(doc: state.doc)
+        case 3: EndpointsTab(doc: state.doc)
+        case 4: RoutesTab(doc: state.doc)
+        case 5: RuleSetsTab(doc: state.doc).environmentObject(state)
+        case 6: DNSTab(doc: state.doc)
+        default: RawConfigTab().environmentObject(state)
+        }
+    }
+
+    private func saveAndApply() {
+        do {
+            try state.doc.save()
+            state.updateClashEndpoint()
+        } catch {
+            state.alert = AlertMessage(title: "保存失败", message: error.localizedDescription, isError: true)
+            return
+        }
+        if state.running || state.externalProcess {
+            state.restart()
+        } else {
+            state.start()
+        }
     }
 
     private var header: some View {
@@ -103,6 +120,22 @@ struct ConfigEditorView: View {
             }
             .keyboardShortcut("s", modifiers: .command)
             .disabled(!state.doc.isDirty)
+
+            Button {
+                saveAndApply()
+            } label: {
+                if state.busy {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.small)
+                        Text(state.running || state.externalProcess ? "重启中…" : "启动中…")
+                    }
+                } else {
+                    Label(state.running || state.externalProcess ? "保存并重启" : "保存并启动",
+                          systemImage: state.running || state.externalProcess ? "arrow.clockwise" : "play.fill")
+                }
+            }
+            .disabled(state.busy)
+            .help("保存配置后立刻重启 sing-box，让改动生效")
 
             Button {
                 Task { await saveAndValidate() }
@@ -181,6 +214,58 @@ struct ConfigEditorView: View {
         let output = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
         validation = ValidationState(ok: result.succeeded,
                                      text: output.isEmpty ? "（无输出）" : output)
+    }
+}
+
+// MARK: - Tab 栏
+
+struct ConfigTab: Identifiable {
+    var id: Int
+    var title: String
+    var icon: String
+
+    static let all: [ConfigTab] = [
+        ConfigTab(id: 0, title: "通用", icon: "gearshape.2"),
+        ConfigTab(id: 1, title: "入站", icon: "arrow.down.right.circle"),
+        ConfigTab(id: 2, title: "出站", icon: "arrow.up.right.circle"),
+        ConfigTab(id: 3, title: "端点", icon: "point.3.filled.connected.trianglepath.dotted"),
+        ConfigTab(id: 4, title: "路由规则", icon: "arrow.triangle.branch"),
+        ConfigTab(id: 5, title: "规则集", icon: "square.stack.3d.down.right"),
+        ConfigTab(id: 6, title: "DNS", icon: "globe"),
+        ConfigTab(id: 7, title: "JSON", icon: "curlybraces"),
+    ]
+}
+
+struct ConfigTabButton: View {
+    var item: ConfigTab
+    var selected: Bool
+    var action: () -> Void
+    @VState private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 7) {
+                Image(systemName: item.icon)
+                    .font(.system(size: 13, weight: .medium))
+                Text(item.title)
+                    .font(.system(size: 13.5, weight: selected ? .semibold : .regular))
+            }
+            .foregroundStyle(selected ? Color.white : Color.primary.opacity(hovering ? 0.95 : 0.72))
+            .padding(.horizontal, 14)
+            .frame(height: 36)
+            .background(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(selected ? Color.accentColor : Color.primary.opacity(hovering ? 0.075 : 0.04))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .strokeBorder(selected ? Color.clear : Color.primary.opacity(0.08))
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help(item.title)
     }
 }
 
